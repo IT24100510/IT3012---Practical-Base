@@ -1,20 +1,22 @@
 import random
 import tkinter as tk
+from agent import ModelBasedAgent, SimpleReflexAgent
 
 
 class VisualGridHuntGame:
-    """A flexible Pacman-style grid environment with support for configurable opponents and larger scales."""
+    """A flexible Pacman-style grid environment with local direction-based sensing for Lab 02."""
 
     def __init__(self, width=10, height=10, num_food=10, num_opponents=2, custom_walls=None):
         self.width = width
         self.height = height
         self.agent_pos = [0, 0]  # Starting position (x, y)
+        self.agent_dir = 'Up'    # Direction agent is facing: 'Up', 'Down', 'Left', 'Right'
 
         if custom_walls is not None:
             self.walls = set(custom_walls)
         else:
-            # Generate some default scattered walls for a larger grid
-            self.walls = {(2, 2), (2, 3), (5, 5), (6, 5), (3, 7)}
+            # Default scattered walls forming obstacle structures
+            self.walls = {(2, 2), (2, 3), (5, 5), (6, 5), (3, 7), (1, 1), (1, 2), (2, 1)}
 
         # Dynamically generate random food positions avoiding walls and agent start
         self.food_positions = set()
@@ -34,7 +36,7 @@ class VisualGridHuntGame:
             if tuple(op_pos) != (0, 0) and tuple(op_pos) not in self.walls and tuple(op_pos) not in self.food_positions:
                 self.opponents.append(op_pos)
 
-        # ================= STEP 2.1 MODIFICATION =================
+        # Generate toxic traps safely avoiding start (0,0), walls, and food
         self.toxic_traps = set()
         num_traps = 5
         while len(self.toxic_traps) < num_traps:
@@ -45,53 +47,78 @@ class VisualGridHuntGame:
                 trap_pos not in self.walls and 
                 trap_pos not in self.food_positions):
                 self.toxic_traps.add(trap_pos)
-        # =========================================================
 
         self.score = 0
         self.steps = 0
         self.collision = False
 
     def get_percept(self) -> dict:
+        """Returns localized boolean percepts based on current facing direction (Partially Observable)."""
+        x, y = self.agent_pos
+        dx, dy = 0, 0
+
+        if self.agent_dir == 'Up':
+            dx, dy = 0, 1
+        elif self.agent_dir == 'Down':
+            dx, dy = 0, -1
+        elif self.agent_dir == 'Left':
+            dx, dy = -1, 0
+        elif self.agent_dir == 'Right':
+            dx, dy = 1, 0
+
+        next_x, next_y = x + dx, y + dy
+
+        # Detect if front cell is a wall or out of map bounds
+        wall_ahead = (
+            (next_x, next_y) in self.walls or
+            next_x < 0 or next_x >= self.width or
+            next_y < 0 or next_y >= self.height
+        )
+
         return {
-            'agent_pos': list(self.agent_pos),
-            'opponent_positions': [list(op) for op in self.opponents],
-            'smells_food': tuple(self.agent_pos) in self.food_positions,
-            # ================= STEP 2.2 MODIFICATION =================
+            'food_here': tuple(self.agent_pos) in self.food_positions,
+            'wall_ahead': wall_ahead,
             'smells_toxin': tuple(self.agent_pos) in self.toxic_traps,
-            # =========================================================
-            'hit_wall': tuple(self.agent_pos) in self.walls,
-            'collision': self.collision,
-            'score': self.score,
-            'remaining_food': len(self.food_positions)
+            'score': self.score
         }
 
     def execute_action(self, action: str):
         self.steps += 1
-        new_pos = list(self.agent_pos)
+        dirs = ['Up', 'Right', 'Down', 'Left']
 
-        if action == 'Up':
-            new_pos[1] = min(self.height - 1, new_pos[1] + 1)
-        elif action == 'Down':
-            new_pos[1] = max(0, new_pos[1] - 1)
-        elif action == 'Left':
-            new_pos[0] = max(0, new_pos[0] - 1)
-        elif action == 'Right':
-            new_pos[0] = min(self.width - 1, new_pos[0] + 1)
+        if action == 'TurnLeft':
+            current_idx = dirs.index(self.agent_dir)
+            self.agent_dir = dirs[(current_idx - 1) % 4]
 
-        if tuple(new_pos) in self.walls:
-            self.score -= 5
-        else:
-            self.agent_pos = new_pos
+        elif action == 'TurnRight':
+            current_idx = dirs.index(self.agent_dir)
+            self.agent_dir = dirs[(current_idx + 1) % 4]
+
+        elif action == 'MoveForward':
+            new_pos = list(self.agent_pos)
+            if self.agent_dir == 'Up':
+                new_pos[1] = min(self.height - 1, new_pos[1] + 1)
+            elif self.agent_dir == 'Down':
+                new_pos[1] = max(0, new_pos[1] - 1)
+            elif self.agent_dir == 'Left':
+                new_pos[0] = max(0, new_pos[0] - 1)
+            elif self.agent_dir == 'Right':
+                new_pos[0] = min(self.width - 1, new_pos[0] + 1)
+
+            if tuple(new_pos) in self.walls:
+                self.score -= 5
+            else:
+                self.agent_pos = new_pos
+
+        elif action == 'Suck':
+            tuple_pos = tuple(self.agent_pos)
+            if tuple_pos in self.food_positions:
+                self.food_positions.remove(tuple_pos)
+                self.score += 20
 
         tuple_pos = tuple(self.agent_pos)
-        if tuple_pos in self.food_positions:
-            self.food_positions.remove(tuple_pos)
-            self.score += 20
-
-        # ================= STEP 2.3 MODIFICATION =================
         if tuple_pos in self.toxic_traps:
             self.score -= 15
-        # =========================================================
 
         for op in self.opponents:
             move = random.choice(['Up', 'Down', 'Left', 'Right', 'Stay'])
@@ -113,14 +140,17 @@ class VisualGridHuntGame:
 
 
 class GridGameGUI:
-    """Tkinter wrapper that dynamically scales cell sizes to keep larger grids on screen."""
+    """Tkinter GUI interface for running and rendering the simulation."""
 
     def __init__(self, root, width=10, height=10, num_food=12, num_opponents=2, walls=None):
         self.root = root
-        self.root.title("IT3012 - Scalable Multi-Agent Grid Hunt")
+        self.root.title("IT3012 - Lab 02 Step 1.3: Model-Based Agent")
 
         self.env = VisualGridHuntGame(width=width, height=height, num_food=num_food, num_opponents=num_opponents,
                                       custom_walls=walls)
+
+        # Step 1.3 Selection
+        self.agent = ModelBasedAgent()
 
         max_canvas_dim = 600
         self.cell_size = max(20, min(max_canvas_dim // self.env.width, max_canvas_dim // self.env.height))
@@ -164,14 +194,12 @@ class GridGameGUI:
             self.canvas.create_oval(x1, y1, x1 + self.cell_size * 0.5, y1 + self.cell_size * 0.5, fill="#f59e0b",
                                     outline="#d97706")
 
-        # ================= STEP 2.3 VISUAL MODIFICATION =================
         for tx, ty in self.env.toxic_traps:
             offset = self.cell_size * 0.25
             x1 = tx * self.cell_size + offset
             y1 = (self.env.height - 1 - ty) * self.cell_size + offset
             self.canvas.create_oval(x1, y1, x1 + self.cell_size * 0.5, y1 + self.cell_size * 0.5, fill="#8b5cf6",
                                     outline="#6d28d9")
-        # =================================================================
 
         for ox, oy in self.env.opponents:
             offset = self.cell_size * 0.2
@@ -192,7 +220,8 @@ class GridGameGUI:
 
         def step():
             if not self.env.is_done():
-                action = random.choice(['Up', 'Down', 'Left', 'Right'])
+                percept = self.env.get_percept()
+                action = self.agent.sense_and_act(percept)
                 self.env.execute_action(action)
 
                 self.draw_grid()
@@ -208,5 +237,5 @@ class GridGameGUI:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    app = GridGameGUI(root, width=12, height=12, num_food=15, num_opponents=2)
+    app = GridGameGUI(root, width=12, height=12, num_food=15, num_opponents=0)
     root.mainloop()
